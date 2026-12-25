@@ -142,6 +142,16 @@ test "clip: a flash with a variable frame rate" {
     }
 }
 
+test "clip: a flash with frames that come at uneven times" {
+    provide { Machine } {
+        let area = Area { x: 210, y: 125, w: 160, h: 80 }
+        let uneven = "select='lt(n,60)+not(mod(n,3))',settb=1/600,setpts='PTS-7*eq(mod(N,3),1)'"
+        let clock: Vec<str> = ["-fps_mode", "passthrough", "-enc_time_base", "1/600", "-video_track_timescale", "600"]
+        let ran = on_clip("$PAGE,${box(area, "0x303040", "between(n,30,33)")},$uneven", "4", clock)?
+        found_one(ran, 0.5, 55, area)
+    }
+}
+
 test "clip: a flash in a rotated video" {
     provide { Machine } {
         let t = std.r#test.TempDir.with_prefix("syncope-test")?

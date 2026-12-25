@@ -78,6 +78,7 @@ pub fn each_frame(v: Video, each: (u64, [u8]) -> ()) needs { std.sys.Process } f
     let cmd = std.sys.command("ffmpeg")
     cmd.args = [
         "-v", "error", "-nostdin", "-i", "file:${v.path}", "-map", "0:v:0", "-fps_mode", "passthrough",
+        "-enc_time_base", "1/1000000",
         "-vf", scale, "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
     ]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
