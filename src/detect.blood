@@ -21,6 +21,9 @@ priv const GAP: u64 = 8
 /// How far a moving thing can jump in one frame, in tiles.
 priv const REACH: i64 = 60
 
+/// How far outside a flash to look for the thing that moved through it, in tiles.
+priv const NEARBY: i64 = 3
+
 /// Shortest time a steady rhythm must last to be "repeating", in microseconds.
 priv const REPEAT_MIN: i64 = 2_000_000
 
@@ -153,7 +156,7 @@ priv fn Detector.sweep(mut d: Detector, cut: i64) {
     let groups = grouped(d.events, tiles_in(d.width), { first, e => e.whole && first.start <= e.start && e.end <= first.end })
     for g in groups {
         let end = d.times[g.end.to_u64()]
-        if end >= d.swept && end < cut && !moves(g, groups) && !d.displaced(g) { d.found.push(g) }
+        if end >= d.swept && end < cut && !moves(g, groups) && !d.displaced(g) && !d.passes(g) { d.found.push(g) }
     }
     d.swept = cut
 
@@ -339,6 +342,42 @@ priv fn Detector.displaced(d: Detector, g: Group) -> bool {
                 }
                 if missed <= allowed { return true }
             }
+        }
+    }
+    false
+}
+
+/// Whether what `g` shows came in or went out through one side of `g`: at least half of the tiles a
+/// little outside that side showed it and lost it earlier, or got it later and kept it.
+priv fn Detector.passes(d: Detector, g: Group) -> bool {
+    let cols = tiles_in(d.width).to_i64()
+    let rows = tiles_in(d.height).to_i64()
+    let shown = (g.start + g.end - 1) / 2
+    for side in 0..4u64 {
+        let across = side < 2
+        for away in 1..NEARBY + 1 {
+            let edge: u64 = 0
+            let earlier: u64 = 0
+            let later: u64 = 0
+            for k in 0..(if across { g.x1 - g.x0 } else { g.y1 - g.y0 }) {
+                let x = (if across { g.x0 + k } else if side == 2 { g.x0 } else { g.x1 - 1 }).to_i64()
+                let y = (if !across { g.y0 + k } else if side == 0 { g.y0 } else { g.y1 - 1 }).to_i64()
+                let out_x = match side { 2 => x - away, 3 => x + away, _ => x }
+                let out_y = match side { 0 => y - away, 1 => y + away, _ => y }
+                if out_x < 0 || out_y < 0 || out_x >= cols || out_y >= rows { continue }
+                let inside = (y * cols + x).to_u64()
+                let c = d.color(inside, shown)
+                let change = distance(c, d.color(inside, g.start - 1))
+                if change <= SAME_COLOR { continue }
+                edge += 1
+                let shows = Vec.from_fn(4) { i =>
+                    let frame = match i { 0 => g.start - 1, 1 => g.start, 2 => g.end - 1, _ => g.end }
+                    distance(d.color((out_y * cols + out_x).to_u64(), frame), c) <= std.num.max(change / 2, SAME_COLOR)
+                }
+                if shows[0] && !shows[2] { earlier += 1 }
+                if !shows[1] && shows[3] { later += 1 }
+            }
+            if edge > 0 && std.num.max(earlier, later) * 2 >= edge { return true }
         }
     }
     false

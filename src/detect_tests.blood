@@ -303,6 +303,16 @@ test "nothing on a scrolling page" {
     assert wrong.is_empty()
 }
 
+test "nothing on cards that scroll under a header and speed up" {
+    for (top, height, speed) in [(140i64, 130i64, 3i64), (120, 180, 2), (90, 90, 4), (90, 130, 3)] {
+        assert empty(scan(50) { n, mut f =>
+            let t = std.num.max(n - 10, 0)
+            paint(mut f, 20, top - t * t * speed / 2, 140, height, BLUE)
+            paint(mut f, 0, 0, 320, 48, WHITE)
+        })
+    }
+}
+
 test "a blinking cursor is repeating, not a finding" {
     let r = scan(360) { n, mut f => if n / 32 % 2 == 0 { paint(mut f, 100, 100, 2, 18, INK) } }
     assert r.flashes.is_empty() && r.repeating.len() == 1
