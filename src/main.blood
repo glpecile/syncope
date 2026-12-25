@@ -1,0 +1,17 @@
+namespace syncope
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try {
+            let v = probe(args[0])?
+            let n: u64 = 0
+            each_frame(v) { _, _ => n += 1 }?
+            std.sys.Stdio.eprintln("$n frames, ${v.width}x${v.height}")
+            for t in v.times { std.sys.Stdio.eprintln("$t") }
+            0
+        } catch {
+            Unreadable { why } => { std.sys.Stdio.eprintln("syncope: $why"); 2 }
+        }
+    }
+}

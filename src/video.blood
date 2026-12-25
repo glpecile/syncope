@@ -1,0 +1,105 @@
+namespace syncope
+
+/// Side of one tile in source pixels.
+pub const TILE: u64 = 8
+
+/// Why a recording could not be checked.
+@derive(Eq, Show)
+pub struct Unreadable { pub why: str }
+
+/// A recording: its size as displayed, and the time of every frame in microseconds.
+pub struct Video {
+    pub path: str
+    pub width: u64
+    pub height: u64
+    pub times: Vec<i64>
+}
+
+/// Tiles in one row.
+pub fn Video.cols(v: Video) -> u64 { (v.width + TILE - 1) / TILE }
+
+/// Tiles in one column.
+pub fn Video.rows(v: Video) -> u64 { (v.height + TILE - 1) / TILE }
+
+/// The size and the frame times of the first video stream in `path`.
+pub fn probe(path: str) -> Video needs { std.sys.Process } fails { Unreadable } {
+    let size = ffprobe(path, "stream=width,height:stream_side_data=rotation", "default=nw=1")?
+    let width: u64 = 0
+    let height: u64 = 0
+    let turned = false
+    for line in size.lines() {
+        let kv = line.split("=")
+        if kv.len() != 2 { continue }
+        if kv[0] == "width" { width = std.num.parse_u64(kv[1]) ?? 0 }
+        if kv[0] == "height" { height = std.num.parse_u64(kv[1]) ?? 0 }
+        if kv[0] == "rotation" { turned = (std.num.parse_i64(kv[1]) ?? 0) % 180 != 0 }
+    }
+    if width == 0 || height == 0 { fail Unreadable { why: "no video stream" } }
+
+    let times: Vec<i64> = []
+    for line in ffprobe(path, "frame=pts_time", "csv=p=0")?.lines() {
+        if line.is_empty() { continue }
+        let text = line.split(",")[0]
+        let t = micros(text) catch { _ => fail Unreadable { why: "frame ${times.len()} has no time ($text)" } }
+        if times.len() > 0 && t <= times[times.len() - 1] {
+            fail Unreadable { why: "frame ${times.len()} is not later than the frame before it" }
+        }
+        times.push(t)
+    }
+    if times.is_empty() { fail Unreadable { why: "no frames" } }
+    if turned { Video { path: path.clone(), width: height, height: width, times } }
+    else { Video { path: path.clone(), width, height, times } }
+}
+
+priv fn micros(seconds: str) -> i64 fails { std.Malformed } {
+    (std.num.parse_f64(seconds)? * 1000000.0).round().to_i64()
+}
+
+priv fn ffprobe(path: str, entries: str, format: str) -> str needs { std.sys.Process } fails { Unreadable } {
+    let cmd = std.sys.command("ffprobe")
+    cmd.args = [
+        "-v", "error", "-select_streams", "v:0", "-show_entries", entries.clone(), "-of", format.clone(), "file:$path",
+    ]
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail Unreadable { why: "could not run ffprobe" },
+        std.sys.Nonzero { output, .. } => fail Unreadable { why: output.stderr.trim() },
+    }
+    if !out.stderr.trim().is_empty() { fail Unreadable { why: out.stderr.trim() } }
+    out.stdout
+}
+
+/// Calls `each` with the index and the tiles of every frame: one RGB mean color per tile, row by
+/// row. Fails unless ffmpeg decodes exactly the frames in `v.times`, with no error.
+pub fn each_frame(v: Video, each: (u64, [u8]) -> ()) needs { std.sys.Process } fails { Unreadable } {
+    let size = v.cols() * v.rows() * 3
+    let scale = "scale=${v.cols()}:${v.rows()}:flags=area+accurate_rnd+full_chroma_int"
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = [
+        "-v", "error", "-nostdin", "-i", "file:${v.path}", "-map", "0:v:0", "-fps_mode", "passthrough",
+        "-vf", scale, "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+    ]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false,
+    }) catch { _ => fail Unreadable { why: "could not run ffmpeg" } }
+    let pending = std.bytes.Bytes.with_capacity(size * 2)
+    let count: u64 = 0
+    let read_error = false
+    loop {
+        let n = child.read_stdout_some(mut pending) catch { _ => { read_error = true; 0 } }
+        if n == 0 { break }
+        let at: u64 = 0
+        while pending.len() - at >= size {
+            each(count, pending.view_of()[at..at + size])
+            count += 1
+            at += size
+        }
+        pending.consume(at)
+    }
+    let out = std.sys.IoChild.close(move child) catch { _ => fail Unreadable { why: "ffmpeg did not finish" } }
+    if !out.stderr.trim().is_empty() { fail Unreadable { why: out.stderr.trim() } }
+    if read_error || out.status != std.sys.Exit.Code(0) { fail Unreadable { why: "ffmpeg failed" } }
+    if pending.len() != 0 { fail Unreadable { why: "the last frame is incomplete" } }
+    if count != v.times.len() {
+        fail Unreadable { why: "decoded $count frames, expected ${v.times.len()}" }
+    }
+}
