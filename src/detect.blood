@@ -9,6 +9,9 @@ priv const HISTORY: u64 = 32
 /// Two lengths of time closer than this count as equal, in microseconds.
 priv const JITTER: i64 = 3_000
 
+/// Flashes with the same start and end are one flash if they are at most this many tiles apart.
+priv const GAP: u64 = 8
+
 /// How far a moving thing can jump in one frame, in tiles.
 priv const REACH: i64 = 60
 
@@ -189,7 +192,16 @@ pub fn Detector.finish(move d: Detector) -> Report {
     for g in groups {
         if moves(g, groups) || d.displaced(g) { continue }
         if kept.any({ k => k.start <= g.end && g.start <= k.end && near(k, g, 0) }) { continue }
-        kept.push(g)
+        let whole = g
+        while kept.find_index({ k => k.start == whole.start && k.end == whole.end && near(k, whole, GAP) }) is .Some(i) {
+            let k = kept[i]
+            whole.x0 = std.num.min(whole.x0, k.x0)
+            whole.y0 = std.num.min(whole.y0, k.y0)
+            whole.x1 = std.num.max(whole.x1, k.x1)
+            whole.y1 = std.num.max(whole.y1, k.y1)
+            let _ = kept.try_remove(i)
+        }
+        kept.push(whole)
     }
     kept.sort_by { a, b => a.start.cmp(b.start).then(a.y0.cmp(b.y0)).then(a.x0.cmp(b.x0)) }
 

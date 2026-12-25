@@ -93,6 +93,12 @@ test "finds a small word that flickers" {
     assert r.flashes[0].area == Area { x: 8, y: 8, w: 32, h: 16 }
 }
 
+test "a white flash over lines of text is one finding" {
+    let r = scan(60) { n, mut f => text(mut f, 0); if n == 30 { paint(mut f, 40, 30, 200, 150, WHITE) } }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].area == Area { x: 40, y: 32, w: 200, h: 152 }
+}
+
 test "finds a color flash with the same brightness" {
     let red = Rgb { r: 200, g: 60, b: 60 }
     let green = Rgb { r: 60, g: 101, b: 60 }
@@ -227,6 +233,12 @@ test "nothing on a fade" {
 
 test "nothing on a page change that stays" {
     assert empty(scan(60) { n, mut f => if n < 30 { text(mut f, 0) } else { paint(mut f, 20, 20, 200, 100, BLUE) } })
+}
+
+test "nothing when the page comes back for less time than it was away" {
+    assert empty(scan(60) { n, mut f =>
+        if n >= 30 && n < 34 { paint(mut f, 80, 40, 64, 32, INK) } else if n > 34 { paint(mut f, 80, 40, 64, 32, BLUE) }
+    })
 }
 
 test "nothing on a moving box" {

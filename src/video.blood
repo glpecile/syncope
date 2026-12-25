@@ -62,11 +62,13 @@ priv fn ffprobe(path: str, entries: str, format: str) -> str needs { std.sys.Pro
     ]
     let out = std.sys.Process.run(cmd) catch {
         std.sys.IoError { .. } => fail Unreadable { why: "could not run ffprobe" },
-        std.sys.Nonzero { output, .. } => fail Unreadable { why: output.stderr.trim() },
+        std.sys.Nonzero { output, .. } => fail Unreadable { why: first_line(output.stderr) },
     }
-    if !out.stderr.trim().is_empty() { fail Unreadable { why: out.stderr.trim() } }
+    if !out.stderr.is_empty() { fail Unreadable { why: first_line(out.stderr) } }
     out.stdout
 }
+
+priv fn first_line(s: str) -> str { s.trim().split("\n")[0].clone() }
 
 /// Calls `each` with the index and the tiles of every frame: one RGB mean color per tile, row by
 /// row. Fails unless ffmpeg decodes exactly the frames in `v.times`, with no error.
@@ -96,10 +98,51 @@ pub fn each_frame(v: Video, each: (u64, [u8]) -> ()) needs { std.sys.Process } f
         pending.consume(at)
     }
     let out = std.sys.IoChild.close(move child) catch { _ => fail Unreadable { why: "ffmpeg did not finish" } }
-    if !out.stderr.trim().is_empty() { fail Unreadable { why: out.stderr.trim() } }
+    if !out.stderr.is_empty() { fail Unreadable { why: first_line(out.stderr) } }
     if read_error || out.status != std.sys.Exit.Code(0) { fail Unreadable { why: "ffmpeg failed" } }
     if pending.len() != 0 { fail Unreadable { why: "the last frame is incomplete" } }
     if count != v.times.len() {
         fail Unreadable { why: "decoded $count frames, expected ${v.times.len()}" }
     }
+}
+
+/// Space around the area in a crop, in pixels.
+priv const MARGIN: u64 = 48
+
+/// How many images one run of ffmpeg writes.
+priv const BATCH: u64 = 32
+
+/// Saves one PNG per flash in `dir`: the area before, during and after, from left to right. Returns
+/// the paths.
+pub fn save_crops(v: Video, flashes: Vec<Flash>, dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Unreadable } {
+    let paths: Vec<str> = []
+    while paths.len() < flashes.len() {
+        let first = paths.len()
+        let count = std.num.min(BATCH, flashes.len() - first)
+        let graph = "[0:v:0]split=$count"
+        for i in 0..count { graph.push("[in$i]") }
+        let cmd = std.sys.command("ffmpeg")
+        cmd.args = ["-v", "error", "-nostdin", "-y", "-i", "file:${v.path}", "-filter_complex", ""]
+        for i in 0..count {
+            let f = flashes[first + i]
+            let x = f.area.x - std.num.min(f.area.x, MARGIN)
+            let y = f.area.y - std.num.min(f.area.y, MARGIN)
+            let w = std.num.min(f.area.x + f.area.w + MARGIN, v.width) - x
+            let h = std.num.min(f.area.y + f.area.h + MARGIN, v.height) - y
+            graph.push(";[in$i]select='eq(n,${f.before})+eq(n,${f.during})+eq(n,${f.after})',format=rgb24,")
+            graph.push("crop=$w:$h:$x:$y:exact=1,scale='min(640,iw)':-1,tile=3x1:padding=8:color=magenta[out$i]")
+            let path = std.path.join(dir, "flash-${first + i + 1}.png")
+            cmd.args.append_move(["-map", "[out$i]", "-frames:v", "1", "-update", "1", "file:$path"])
+            paths.push(path)
+        }
+        cmd.args[7] = graph
+        let out = std.sys.Process.run_status(cmd) catch { _ => fail Unreadable { why: "could not run ffmpeg" } }
+        if out.status != std.sys.Exit.Code(0) || !out.stderr.is_empty() {
+            fail Unreadable { why: "could not save the images: ${first_line(out.stderr)}" }
+        }
+    }
+    for p in paths {
+        if !(std.sys.Fs.exists(p) ?? false) { fail Unreadable { why: "could not save $p" } }
+    }
+    paths
 }
