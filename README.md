@@ -24,7 +24,7 @@ Each image shows the area before, during and after, from left to right. The area
 
 An area that repeats at a steady rhythm for 2 seconds or more, such as a cursor, is listed as `repeating`. It is not a finding.
 
-Status: early. All tests use synthetic clips. It is not yet tested on real recordings.
+Status: early. The tests use synthetic clips. It also found two planted flickers, and nothing else, in one iPhone simulator recording. It is not yet tested on a recording of a real app.
 
 ## Install
 
@@ -50,13 +50,14 @@ blood test --release
 1. ffmpeg reduces each frame to the mean color of each 8x8 tile. Times come from the frames, not from the frame rate.
 2. A tile that leaves a color and comes back within the limit gives an event. The tile must keep the color for at least as long before and after.
 3. Events on neighboring tiles that fit in the same time join into one flash.
-4. A flash is dropped as motion if its neighbors do the same a little earlier or later, or if its content left another place or arrives at another place.
+4. A flash is dropped as motion if its neighbors do the same a little earlier or later, or if its content left another place or arrives at another place. Marks smaller than 4 tiles are dropped too.
 
 Two colors are the same if no RGB channel differs by more than 12. In tests on a still 720p page, compression noise moved a tile by at most 10 at x264 crf 28, and by 18 at crf 35.
 
 ## Limits
 
 - A change of 12 levels or less is not seen. A very light gray skeleton on white can be that faint.
+- A mark smaller than 4 tiles, such as 16x16 pixels, is not reported.
 - A flash in the first 150 ms can be missed.
 - A flash over content that moves at the same time can be missed.
 - Fast scrolls and short slide animations can still give a false finding. Look at the image.
