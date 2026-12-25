@@ -1,0 +1,53 @@
+# syncope
+
+Finds flicker in screen recordings: an area that changes and goes back to how it was in less than 150 ms. A white flash, a skeleton that flashes back, an old header for a split second.
+
+```console
+$ syncope recording.mov --out shots
+flash      1.000 s  67 ms  x=400 y=200 w=304 h=120  shots/flash-1.png
+180 frames checked, 1 findings
+```
+
+Each image shows the area before, during and after, from left to right. The area is in source pixels, in steps of 8.
+
+| Option | Use |
+|---|---|
+| `--max-ms N` | Report changes that go back in less than N ms. Default: 150. |
+| `--json` | Print the same data as JSON. |
+| `--out DIR` | Save the images in DIR. Default: a new temporary directory. The directory of the recording is refused. |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No findings |
+| 1 | Findings |
+| 2 | The recording was not read or not checked completely |
+
+An area that repeats at a steady rhythm for 2 seconds or more, such as a cursor, is listed as `repeating`. It is not a finding.
+
+## Build
+
+You need Blood 0.0.23, and `ffmpeg` and `ffprobe` on the PATH.
+
+```sh
+blood build -o ./syncope
+blood test --release
+```
+
+## How it works
+
+1. ffmpeg reduces each frame to the mean color of each 8x8 tile. Times come from the frames, not from the frame rate.
+2. A tile that leaves a color and comes back within the limit gives an event. The tile must keep the color for at least as long before and after.
+3. Events on neighboring tiles that fit in the same time join into one flash.
+4. A flash is dropped as motion if its neighbors do the same a little earlier or later, or if its content left another place or arrives at another place.
+
+Two colors are the same if no RGB channel differs by more than 12. In tests on a still 720p page, compression noise moved a tile by at most 10 at x264 crf 28, and by 18 at crf 35.
+
+## Limits
+
+- A change of 12 levels or less is not seen. A very light gray skeleton on white can be that faint.
+- A flash in the first 150 ms can be missed.
+- A flash over content that moves at the same time can be missed.
+- Fast scrolls and short slide animations can still give a false finding. Look at the image.
+- Strong compression gives false findings: about 200 in a 4 second 720p clip at 1 Mbit/s from the macOS hardware encoder.
+- A steady flicker of 2 seconds or more is `repeating`, so the exit code is 0.
+- Jumps that do not go back are not reported.

@@ -87,7 +87,7 @@ pub fn each_frame(v: Video, each: (u64, [u8]) -> ()) needs { std.sys.Process } f
     let count: u64 = 0
     let read_error = false
     loop {
-        let n = child.read_stdout_some(mut pending) catch { _ => { read_error = true; 0 } }
+        let n = child.read_stdout_some(mut pending) catch { std.sys.IoError { .. } => { read_error = true; 0 } }
         if n == 0 { break }
         let at: u64 = 0
         while pending.len() - at >= size {
@@ -97,7 +97,9 @@ pub fn each_frame(v: Video, each: (u64, [u8]) -> ()) needs { std.sys.Process } f
         }
         pending.consume(at)
     }
-    let out = std.sys.IoChild.close(move child) catch { _ => fail Unreadable { why: "ffmpeg did not finish" } }
+    let out = std.sys.IoChild.close(move child) catch {
+        std.sys.IoError { .. } => fail Unreadable { why: "ffmpeg did not finish" },
+    }
     if !out.stderr.is_empty() { fail Unreadable { why: first_line(out.stderr) } }
     if read_error || out.status != std.sys.Exit.Code(0) { fail Unreadable { why: "ffmpeg failed" } }
     if pending.len() != 0 { fail Unreadable { why: "the last frame is incomplete" } }

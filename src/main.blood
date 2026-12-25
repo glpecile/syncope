@@ -20,7 +20,7 @@ priv struct Output { recording: str, frames: u64, findings: Vec<Finding>, repeat
 @derive(std.Json)
 priv struct Finding { start_s: f64, length_ms: i64, area: Area, image: str }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Rhythm { start_s: f64, period_ms: i64, area: Area }
 
 /// Exits with 0 for no findings, 1 for findings, and 2 if the recording was not checked.
