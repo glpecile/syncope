@@ -1,0 +1,306 @@
+namespace syncope
+
+priv const W: u64 = 320
+priv const H: u64 = 240
+priv const WHITE: Rgb = Rgb { r: 250, g: 250, b: 250 }
+priv const INK: Rgb = Rgb { r: 30, g: 30, b: 40 }
+priv const BLUE: Rgb = Rgb { r: 40, g: 90, b: 220 }
+
+/// A frame of one color.
+priv fn page(c: Rgb) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _ in 0..tiles_in(W) * tiles_in(H) { out.push(c.r.to_f64()); out.push(c.g.to_f64()); out.push(c.b.to_f64()) }
+    out
+}
+
+/// Paints a rectangle given in pixels. Parts outside the frame are cut off.
+priv fn paint(mut f: Vec<f64>, x: i64, y: i64, w: i64, h: i64, c: Rgb) {
+    let cols = tiles_in(W).to_i64()
+    let rows = tiles_in(H).to_i64()
+    let side = TILE.to_i64()
+    for row in 0..rows {
+        for col in 0..cols {
+            let cw = std.num.min(x + w, (col + 1) * side) - std.num.max(x, col * side)
+            let ch = std.num.min(y + h, (row + 1) * side) - std.num.max(y, row * side)
+            if cw <= 0 || ch <= 0 { continue }
+            let part = (cw * ch).to_f64() / (side * side).to_f64()
+            let at = ((row * cols + col) * 3).to_u64()
+            f[at] += (c.r.to_f64() - f[at]) * part
+            f[at + 1] += (c.g.to_f64() - f[at + 1]) * part
+            f[at + 2] += (c.b.to_f64() - f[at + 2]) * part
+        }
+    }
+}
+
+/// Runs `count` frames at 60 per second. `draw` paints frame `n` on a white page.
+priv fn scan(count: u64, draw: (i64, mut Vec<f64>) -> ()) -> Report {
+    scan_at(Vec.from_fn(count) { n => n.to_i64() * 1_000_000 / 60 }, draw)
+}
+
+priv fn scan_at(times: Vec<i64>, draw: (i64, mut Vec<f64>) -> ()) -> Report {
+    let d = Detector.new(W, H, 150_000)
+    for n in 0..times.len() {
+        let f = page(WHITE)
+        draw(n.to_i64(), mut f)
+        let bytes: Vec<u8> = []
+        for v in f { bytes.push(v.round().to_u64().to_u8()) }
+        d.push(times[n], bytes)
+    }
+    d.finish()
+}
+
+/// Lines of text: dark blocks of different widths, 24 pixels apart, moved up by `shift`.
+priv fn text(mut f: Vec<f64>, shift: i64) {
+    for line in 0..60i64 {
+        let x: i64 = 10
+        for word in 0..6i64 {
+            let w = 12 + (line * 37 + word * 53) % 41
+            paint(mut f, x, 10 + line * 24 - shift, w, 11, INK)
+            x += w + 7
+        }
+    }
+}
+
+priv fn empty(r: Report) -> bool { r.flashes.is_empty() && r.repeating.is_empty() }
+
+test "finds a flash of 1 frame, with its time and area" {
+    let r = scan(60) { n, mut f => if n == 30 { paint(mut f, 80, 40, 64, 32, INK) } }
+    assert r.flashes.len() == 1 && r.repeating.is_empty()
+    assert r.flashes[0] == Flash {
+        start: 500_000, length: 16_666, area: Area { x: 80, y: 40, w: 64, h: 32 }, before: 29, during: 30, after: 31,
+    }
+}
+
+test "finds a flash of 4 frames" {
+    let r = scan(60) { n, mut f => if n >= 30 && n < 34 { paint(mut f, 80, 40, 64, 32, INK) } }
+    assert r.flashes.len() == 1
+    assert r.flashes[0] == Flash {
+        start: 500_000, length: 66_666, area: Area { x: 80, y: 40, w: 64, h: 32 }, before: 29, during: 31, after: 34,
+    }
+}
+
+test "finds a flash of the whole page over text" {
+    let r = scan(60) { n, mut f => if n >= 30 && n < 33 { paint(mut f, 0, 0, 320, 240, INK) } else { text(mut f, 0) } }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].start == 500_000 && r.flashes[0].length == 50_000
+    assert r.flashes[0].area == Area { x: 0, y: 0, w: 320, h: 240 }
+}
+
+test "finds a small word that flickers" {
+    let r = scan(60) { n, mut f => text(mut f, 0); if n == 20 || n == 21 { paint(mut f, 10, 10, 30, 11, WHITE) } }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].start == 333_333 && r.flashes[0].length == 33_333
+    assert r.flashes[0].area == Area { x: 8, y: 8, w: 32, h: 16 }
+}
+
+test "finds a color flash with the same brightness" {
+    let red = Rgb { r: 200, g: 60, b: 60 }
+    let green = Rgb { r: 60, g: 101, b: 60 }
+    let r = scan(60) { n, mut f => paint(mut f, 80, 80, 80, 40, if n == 30 { green } else { red }) }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].area == Area { x: 80, y: 80, w: 80, h: 40 }
+}
+
+test "finds two flashes in different places at the same time" {
+    let r = scan(60) { n, mut f =>
+        if n == 30 { paint(mut f, 16, 16, 40, 40, INK); paint(mut f, 200, 160, 40, 40, INK) }
+    }
+    assert r.flashes.len() == 2
+    assert r.flashes[0].area == Area { x: 16, y: 16, w: 40, h: 40 }
+    assert r.flashes[1].area == Area { x: 200, y: 160, w: 40, h: 40 }
+}
+
+test "finds two rows that flash one frame apart" {
+    let r = scan(60) { n, mut f =>
+        if n >= 30 && n < 34 { paint(mut f, 16, 16, 200, 24, INK) }
+        if n >= 31 && n < 35 { paint(mut f, 16, 80, 200, 24, INK) }
+    }
+    assert r.flashes.len() == 2
+    assert r.flashes[0].start == 500_000 && r.flashes[1].start == 516_666
+}
+
+test "finds a flash that fades in and out" {
+    let r = scan(60) { n, mut f =>
+        text(mut f, 0)
+        let level = if n < 28 || n > 34 { 0 } else { 4 - (n - 31).abs() }
+        if level > 0 {
+            for i in 0..f.len() { f[i] += (128.0 - f[i]) * level.to_f64() / 4.0 }
+        }
+    }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].start == 466_666 && r.flashes[0].length == 116_667
+}
+
+test "finds a flash next to a moving box" {
+    let r = scan(60) { n, mut f =>
+        paint(mut f, n * 5, 100, 40, 40, BLUE)
+        if n >= 30 && n < 34 { paint(mut f, 160, 20, 100, 60, INK) }
+    }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].area == Area { x: 160, y: 16, w: 104, h: 64 }
+}
+
+test "finds a flash while a small box moves elsewhere" {
+    for speed in [8i64, 11, 16, 24] {
+        let r = scan(60) { n, mut f =>
+            paint(mut f, (n * speed) % 320, 200, 24, 24, BLUE)
+            if n >= 9 && n < 13 { paint(mut f, 80, 40, 160, 80, INK) }
+        }
+        assert r.flashes.any { f => f.start == 150_000 && f.length == 66_666 && f.area == Area { x: 80, y: 40, w: 160, h: 80 } }
+    }
+}
+
+test "finds a flash that touches a moving box" {
+    for speed in [8i64, 11, 16] {
+        let r = scan(60) { n, mut f =>
+            paint(mut f, n * speed, 120, 24, 24, BLUE)
+            if n >= 9 && n < 13 { paint(mut f, 0, 40, 320, 80, INK) }
+        }
+        assert r.flashes.len() == 1
+        assert r.flashes[0].start == 150_000 && r.flashes[0].length == 66_666
+        assert r.flashes[0].area.y == 40 && r.flashes[0].area.h <= 80 + 24
+    }
+}
+
+test "a fast uneven flicker is reported where it starts and ends" {
+    let r = scan(60) { n, mut f =>
+        if n >= 30 && n < 41 && n % 2 == 0 { paint(mut f, 80, 40, 64, 32, INK) }
+    }
+    assert r.flashes.len() == 2
+    assert r.flashes[0].start == 500_000 && r.flashes[1].start == 666_666
+}
+
+test "finds an old header that comes back after a page change" {
+    let r = scan(60) { n, mut f => paint(mut f, 0, 0, 320, 40, if n < 30 || (n >= 34 && n < 36) { INK } else { BLUE }) }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].start == 566_666 && r.flashes[0].length == 33_334
+    assert r.flashes[0].area == Area { x: 0, y: 0, w: 320, h: 40 }
+}
+
+test "a skeleton that comes back for a moment is one finding" {
+    let gray = Rgb { r: 200, g: 200, b: 205 }
+    let r = scan(60) { n, mut f =>
+        text(mut f, 0)
+        if n < 30 || (n >= 33 && n < 36) { paint(mut f, 0, 0, 200, 120, gray) }
+    }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].start == 500_000 && r.flashes[0].length == 50_000
+}
+
+test "flashes without a steady rhythm are findings, not repeating" {
+    let r = scan(300) { n, mut f =>
+        if n == 40 || n == 90 || n == 170 || n == 280 { paint(mut f, 80, 40, 64, 32, INK) }
+    }
+    assert r.flashes.len() == 4 && r.repeating.is_empty()
+}
+
+test "uses frame times, not frame counts" {
+    let times: Vec<i64> = [0, 400_000, 1_000_000, 1_090_000, 3_000_000, 3_200_000, 5_000_000]
+    let r = scan_at(times) { n, mut f => if n == 2 || n == 4 { paint(mut f, 80, 40, 64, 32, INK) } }
+    assert r.flashes.len() == 1
+    assert r.flashes[0].start == 1_000_000 && r.flashes[0].length == 90_000
+}
+
+test "the limit is exclusive" {
+    let nine: Vec<i64> = [0, 1_000_000, 1_150_000, 2_000_000]
+    assert empty(scan_at(nine) { n, mut f => if n == 1 { paint(mut f, 80, 40, 64, 32, INK) } })
+    let less: Vec<i64> = [0, 1_000_000, 1_149_999, 2_000_000]
+    assert scan_at(less) { n, mut f => if n == 1 { paint(mut f, 80, 40, 64, 32, INK) } }.flashes.len() == 1
+}
+
+test "nothing on a still page" { assert empty(scan(60) { _, mut f => text(mut f, 0) }) }
+
+test "nothing on noise below the threshold" {
+    let r = scan(120) { n, mut f =>
+        for i in 0..f.len() { f[i] -= ((n * 7919 + i.to_i64() * 104_729) % 11).to_f64() }
+    }
+    assert empty(r)
+}
+
+test "nothing on a fade" {
+    let r = scan(60) { n, mut f =>
+        let t = std.num.clamp((n - 20).to_f64() / 15.0, 0.0, 1.0)
+        for i in 0..f.len() { f[i] -= 200.0 * t }
+    }
+    assert empty(r)
+}
+
+test "nothing on a page change that stays" {
+    assert empty(scan(60) { n, mut f => if n < 30 { text(mut f, 0) } else { paint(mut f, 20, 20, 200, 100, BLUE) } })
+}
+
+test "nothing on a moving box" {
+    let wrong: Vec<str> = []
+    for size in [16i64, 24, 40, 64, 120] {
+        for speed in [2i64, 3, 5, 7, 8, 11, 16, 20, 30, 45, 70] {
+            let across = scan(80) { n, mut f => paint(mut f, n * speed - 60, 100, size, size, BLUE) }
+            if !empty(across) { wrong.push("across: size $size, speed $speed: ${across.flashes} ${across.repeating.len()}") }
+            let slanted = scan(80) { n, mut f => paint(mut f, n * speed - 60, n * speed / 2, size, size, BLUE) }
+            if !empty(slanted) { wrong.push("slanted: size $size, speed $speed: ${slanted.flashes} ${slanted.repeating.len()}") }
+        }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
+}
+
+/// How far something is in frame `n` when it starts at frame 10, slows down, and stops after `frames`.
+priv fn eased(n: i64, frames: i64, distance: i64) -> i64 {
+    let left = 1.0 - std.num.clamp((n - 10).to_f64() / frames.to_f64(), 0.0, 1.0)
+    (distance.to_f64() * (1.0 - left * left * left)).round().to_i64()
+}
+
+test "nothing on a box that slows down and stops" {
+    let wrong: Vec<str> = []
+    for distance in [40i64, 90, 200, 300] {
+        for frames in [6i64, 12, 20, 40] {
+            let r = scan(70) { n, mut f => paint(mut f, 10 + eased(n, frames, distance), 100, 40, 40, BLUE) }
+            if !empty(r) { wrong.push("$distance pixels in $frames frames: ${r.flashes}") }
+        }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
+}
+
+test "nothing on a list of cards that scrolls" {
+    let wrong: Vec<str> = []
+    for speed in [2i64, 5, 9, 12, 16, 24] {
+        let r = scan(60) { n, mut f =>
+            for k in 0..60i64 { paint(mut f, 16, 10 + k * 48 - std.num.clamp(n - 10, 0, 40) * speed, 280, 40, BLUE) }
+        }
+        if !empty(r) { wrong.push("speed $speed: ${r.flashes}") }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
+}
+
+test "nothing on a scrolling page" {
+    let wrong: Vec<str> = []
+    for speed in [1i64, 2, 3, 5, 8, 13, 21, 34, 55] {
+        let r = scan(60) { n, mut f => text(mut f, std.num.clamp(n - 10, 0, 40) * speed) }
+        if !empty(r) { wrong.push("speed $speed: ${r.flashes} flashes, ${r.repeating.len()} repeating") }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
+}
+
+test "a blinking cursor is repeating, not a finding" {
+    let r = scan(360) { n, mut f => if n / 32 % 2 == 0 { paint(mut f, 100, 100, 2, 18, INK) } }
+    assert r.flashes.is_empty() && r.repeating.len() == 1
+    assert r.repeating[0].area == Area { x: 96, y: 96, w: 8, h: 24 }
+    assert (r.repeating[0].period - 1_066_666).abs() <= 2
+}
+
+test "a fast steady blink is repeating, not a finding" {
+    let r = scan(240) { n, mut f => if n % 12 < 4 { paint(mut f, 100, 100, 16, 16, INK) } }
+    assert r.flashes.is_empty() && r.repeating.len() == 1
+    assert (r.repeating[0].period - 200_000).abs() <= 2
+}
+
+test "a flash next to a blinking cursor is still a finding" {
+    let r = scan(360) { n, mut f =>
+        if n / 32 % 2 == 0 { paint(mut f, 100, 100, 2, 18, INK) }
+        if n == 200 { paint(mut f, 0, 0, 320, 80, BLUE) }
+    }
+    assert r.flashes.len() == 1 && r.repeating.len() == 1
+    assert r.flashes[0].area == Area { x: 0, y: 0, w: 320, h: 80 }
+}

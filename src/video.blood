@@ -16,10 +16,10 @@ pub struct Video {
 }
 
 /// Tiles in one row.
-pub fn Video.cols(v: Video) -> u64 { (v.width + TILE - 1) / TILE }
+pub fn Video.cols(v: Video) -> u64 { tiles_in(v.width) }
 
 /// Tiles in one column.
-pub fn Video.rows(v: Video) -> u64 { (v.height + TILE - 1) / TILE }
+pub fn Video.rows(v: Video) -> u64 { tiles_in(v.height) }
 
 /// The size and the frame times of the first video stream in `path`.
 pub fn probe(path: str) -> Video needs { std.sys.Process } fails { Unreadable } {

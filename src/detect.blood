@@ -1,0 +1,386 @@
+namespace syncope
+
+/// Largest difference in any RGB channel between two colors that count as the same.
+priv const SAME_COLOR: i32 = 12
+
+/// How many color changes back a tile looks for the color it returned to.
+priv const HISTORY: u64 = 32
+
+/// Two lengths of time closer than this count as equal, in microseconds.
+priv const JITTER: i64 = 3_000
+
+/// How far a moving thing can jump in one frame, in tiles.
+priv const REACH: i64 = 60
+
+/// Shortest time a steady rhythm must last to be "repeating", in microseconds.
+priv const REPEAT_MIN: i64 = 2_000_000
+
+/// A rectangle in source pixels.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Area { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+/// An area that changed and went back. `before`, `during` and `after` are frame indexes.
+@derive(Copy, Eq, Show)
+pub struct Flash {
+    pub start: i64
+    pub length: i64
+    pub area: Area
+    pub before: u64
+    pub during: u64
+    pub after: u64
+}
+
+/// An area that changes and goes back at a steady rhythm.
+@derive(Copy, Eq, Show)
+pub struct Repeating { pub start: i64, pub period: i64, pub area: Area }
+
+/// Everything found in one recording. Times are in microseconds.
+pub struct Report { pub flashes: Vec<Flash>, pub repeating: Vec<Repeating> }
+
+@derive(Copy)
+priv struct Rgb { r: u8, g: u8, b: u8 }
+
+/// A stretch of frames in which one tile keeps its color. `since` is the first frame of the steady
+/// rhythm this run belongs to.
+@derive(Copy)
+priv struct Run { start: u32, since: u32, period: u32, color: Rgb }
+
+/// One tile left a color at frame `start` and was back at frame `end`, in less than the limit.
+/// `whole`: it kept that color for at least as long before and
+/// after. `calm`: it had that color for at least the limit before. A whole event is calm before or after.
+/// Other events only show that something moves. In a steady rhythm, `start` is the first frame of the
+/// rhythm, `end` the last one seen, and `period` is not 0. `r`, `g` and `b` are the size of the change.
+@derive(Copy)
+priv struct Event { tile: u32, start: u32, end: u32, r: i16, g: i16, b: i16, period: i64, calm: bool, whole: bool }
+
+/// The state of a scan. Feed it with `push`, then call `finish`.
+pub struct Detector {
+    priv width: u64
+    priv height: u64
+    priv limit: i64
+    priv times: Vec<i64>
+    /// Every run of every tile. A page that changes everywhere at 60 frames per second adds about
+    /// 1 KB per tile and second.
+    priv runs: Vec<Vec<Run>>
+    priv events: Vec<Event>
+    /// Per tile, the index of the event that ended with the current color, if any.
+    priv open: Vec<u64>
+    priv beats: Vec<Event>
+}
+
+/// A detector for frames of `width` x `height` source pixels. A change that goes back in less than
+/// `limit` microseconds is a flash.
+pub fn Detector.new(width: u64, height: u64, limit: i64) -> Detector {
+    let tiles = tiles_in(width) * tiles_in(height)
+    Detector {
+        width, height, limit, times: [],
+        runs: Vec.from_fn(tiles) { _ => [] },
+        events: [], open: Vec.filled(tiles, std.u64.MAX), beats: [],
+    }
+}
+
+/// Tiles needed to cover `pixels`.
+pub fn tiles_in(pixels: u64) -> u64 { (pixels + TILE - 1) / TILE }
+
+/// Adds the frame shown at `time` microseconds: one RGB color per tile, row by row.
+pub fn Detector.push(mut d: Detector, time: i64, tiles: [u8]) {
+    let frame = d.times.len().to_u32()
+    d.times.push(time)
+    for tile in 0..d.runs.len() {
+        let color = Rgb { r: tiles[tile * 3], g: tiles[tile * 3 + 1], b: tiles[tile * 3 + 2] }
+        let count = d.runs[tile].len()
+        if count > 0 && same(d.runs[tile][count - 1].color, color) { continue }
+        let last = d.open[tile]
+        if last < d.events.len() {
+            let e = d.events[last]
+            let back = d.times[e.end.to_u64()]
+            let after = time - back
+            if after + JITTER < back - d.times[e.start.to_u64()] || (!e.calm && after < d.limit) { d.events[last].whole = false }
+            d.open[tile] = std.u64.MAX
+        }
+        let run = Run { start: frame, since: frame, period: 0, color }
+        let oldest = if count > HISTORY { count - HISTORY } else { 0 }
+        let j = count
+        while j > oldest + 1 {
+            j -= 1
+            let earlier = d.runs[tile][j - 1]
+            if !same(earlier.color, color) { continue }
+            let left = d.runs[tile][j]
+            let away = d.times[left.start.to_u64()]
+            let before = away - d.times[earlier.start.to_u64()]
+            if time - away < d.limit {
+                d.open[tile] = d.events.len()
+                d.events.push(Event {
+                    tile: tile.to_u32(), start: left.start, end: frame, period: 0, calm: before >= d.limit,
+                    whole: before >= d.limit || (earlier.start > 0 && before + JITTER >= time - away),
+                    r: left.color.r.to_i16() - earlier.color.r.to_i16(),
+                    g: left.color.g.to_i16() - earlier.color.g.to_i16(),
+                    b: left.color.b.to_i16() - earlier.color.b.to_i16(),
+                })
+            }
+            let period = time - d.times[earlier.start.to_u64()]
+            run.period = period.to_u32()
+            let steady = (period - earlier.period.to_i64()).abs() * 5 <= earlier.period.to_i64()
+            run.since = if steady { earlier.since } else { earlier.start }
+            let lasted = time - d.times[run.since.to_u64()]
+            if lasted >= REPEAT_MIN && lasted * 2 >= period * 5 {
+                d.beats.push(Event {
+                    tile: tile.to_u32(), start: run.since, end: frame, period, calm: true, whole: true, r: 0, g: 0, b: 0,
+                })
+            }
+            break
+        }
+        d.runs[tile].push(run)
+    }
+}
+
+priv fn same(a: Rgb, b: Rgb) -> bool { distance(a, b) <= SAME_COLOR }
+
+/// The largest difference in any channel.
+priv fn distance(a: Rgb, b: Rgb) -> i32 {
+    let r = (a.r.to_i32() - b.r.to_i32()).abs()
+    let g = (a.g.to_i32() - b.g.to_i32()).abs()
+    let blue = (a.b.to_i32() - b.b.to_i32()).abs()
+    std.num.max(r, std.num.max(g, blue))
+}
+
+/// Events that belong together: a box in tiles, a span in frames, and sums over the events.
+@derive(Copy)
+priv struct Group {
+    x0: u64, y0: u64, x1: u64, y1: u64
+    start: u32, end: u32
+    count: i64
+    /// How many of the events have a neighbor tile that did the same a little earlier or later.
+    shifted: i64
+    /// How many of the events sit in the first half, and in the second half, of the span of the group.
+    early: i64, late: i64
+    r: i64, g: i64, b: i64
+    period: i64
+}
+
+/// The result of the scan.
+pub fn Detector.finish(move d: Detector) -> Report {
+    let cols = tiles_in(d.width)
+    // One rhythm has many beats: keep the last one.
+    d.beats.sort_by { a, b => a.tile.cmp(b.tile).then(a.start.cmp(b.start)).then(b.end.cmp(a.end)) }
+    d.beats.dedup_by { a, b => a.tile == b.tile && a.start == b.start }
+    d.beats.sort_by { a, b => a.tile.cmp(b.tile).then(a.end.cmp(b.end)) }
+    d.events.sort_by { a, b => a.tile.cmp(b.tile).then(a.end.cmp(b.end)) }
+
+    // Events of a steady rhythm are not findings.
+    let single: Vec<Event> = []
+    let k: u64 = 0
+    for e in d.events {
+        while k < d.beats.len() && (d.beats[k].tile < e.tile || (d.beats[k].tile == e.tile && d.beats[k].end < e.start)) {
+            k += 1
+        }
+        if k < d.beats.len() && d.beats[k].tile == e.tile && d.beats[k].start <= e.end { continue }
+        single.push(e)
+    }
+
+    let repeating: Vec<Repeating> = []
+    for g in grouped(d.beats, cols, { _, _ => true }) {
+        repeating.push(Repeating { start: d.times[g.start.to_u64()], period: g.period, area: d.area(g) })
+    }
+
+    let groups = grouped(single, cols, { first, e => e.whole && first.start <= e.start && e.end <= first.end })
+    groups.sort_by { a, b => (a.end - a.start).cmp(b.end - b.start).then(a.start.cmp(b.start)) }
+    let kept: Vec<Group> = []
+    for g in groups {
+        if moves(g, groups) || d.displaced(g) { continue }
+        if kept.any({ k => k.start <= g.end && g.start <= k.end && near(k, g, 0) }) { continue }
+        kept.push(g)
+    }
+    kept.sort_by { a, b => a.start.cmp(b.start).then(a.y0.cmp(b.y0)).then(a.x0.cmp(b.x0)) }
+
+    let flashes: Vec<Flash> = []
+    for g in kept {
+        let start = g.start.to_u64()
+        let end = g.end.to_u64()
+        flashes.push(Flash {
+            start: d.times[start], length: d.times[end] - d.times[start], area: d.area(g),
+            before: start - 1, during: (start + end - 1) / 2, after: end,
+        })
+    }
+    Report { flashes, repeating }
+}
+
+priv fn Detector.area(d: Detector, g: Group) -> Area {
+    let x = g.x0 * TILE
+    let y = g.y0 * TILE
+    Area { x, y, w: std.num.min(g.x1 * TILE, d.width) - x, h: std.num.min(g.y1 * TILE, d.height) - y }
+}
+
+/// Whether `a` and `b` are at most `gap` tiles apart.
+priv fn near(a: Group, b: Group, gap: u64) -> bool {
+    a.x0 < b.x1 + gap && b.x0 < a.x1 + gap && a.y0 < b.y1 + gap && b.y0 < a.y1 + gap
+}
+
+/// Whether `g` is one step of something that moves: most of it has a neighbor that did the same
+/// earlier or later, some of it leads and some of it trails, or the step before or after it is in `all`.
+priv fn moves(g: Group, all: Vec<Group>) -> bool {
+    if g.shifted * 2 >= g.count || std.num.min(g.early, g.late) * 10 >= g.count { return true }
+    all.any { o =>
+        let shifted = (o.start < g.start && o.end < g.end) || (o.start > g.start && o.end > g.end)
+        let touching = o.end == g.start || o.start == g.end
+        let passing = o.start < g.end && g.start < o.end && near(o, g, 1)
+        shifted && (touching || passing) && elsewhere(o, g) && same_change(g, o, near(o, g, 1))
+    }
+}
+
+/// Whether the centers of `a` and `b` are at least half the size of `b` apart.
+priv fn elsewhere(a: Group, b: Group) -> bool {
+    let dx = ((a.x0 + a.x1).to_i64() - (b.x0 + b.x1).to_i64()).abs().to_u64()
+    let dy = ((a.y0 + a.y1).to_i64() - (b.y0 + b.y1).to_i64()).abs().to_u64()
+    dx >= b.x1 - b.x0 || dy >= b.y1 - b.y0
+}
+
+/// Whether two groups add up to the same kind of change: the same color direction, and at most twice
+/// the size. With `part`, `a` can be much smaller than `b`.
+priv fn same_change(a: Group, b: Group, part: bool) -> bool {
+    let aa = (a.r * a.r + a.g * a.g + a.b * a.b).to_f64()
+    let bb = (b.r * b.r + b.g * b.g + b.b * b.b).to_f64()
+    let ab = (a.r * b.r + a.g * b.g + a.b * b.b).to_f64()
+    aa <= bb * 4.0 && (part || bb <= aa * 4.0) && ab > 0.0 && ab * ab >= aa * bb * 0.95
+}
+
+/// The color of a tile in a frame.
+priv fn Detector.color(d: Detector, tile: u64, frame: u32) -> Rgb {
+    let lo: u64 = 0
+    let hi = d.runs[tile].len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if d.runs[tile][mid].start <= frame { lo = mid } else { hi = mid }
+    }
+    d.runs[tile][lo].color
+}
+
+/// Whether what `g` shows left another place when `g` started, or reached another place when `g` ended.
+priv fn Detector.displaced(d: Detector, g: Group) -> bool {
+    let cols = tiles_in(d.width).to_i64()
+    let rows = tiles_in(d.height).to_i64()
+    let shown = (g.start + g.end - 1) / 2
+    let xs: Vec<i64> = []
+    let ys: Vec<i64> = []
+    let colors: Vec<Rgb> = []
+    let near: Vec<i32> = []
+    let step = std.num.max((g.x1 - g.x0) * (g.y1 - g.y0) / 64, 1)
+    let k: u64 = 0
+    while k < (g.x1 - g.x0) * (g.y1 - g.y0) {
+        let x = g.x0 + k % (g.x1 - g.x0)
+        let y = g.y0 + k / (g.x1 - g.x0)
+        let c = d.color(y * cols.to_u64() + x, shown)
+        let change = distance(c, d.color(y * cols.to_u64() + x, g.start - 1))
+        if change > SAME_COLOR {
+            near.push(std.num.max(change / 2, SAME_COLOR))
+            xs.push(x.to_i64())
+            ys.push(y.to_i64())
+            colors.push(c)
+        }
+        k += step
+    }
+    let allowed = xs.len() / 3
+    for dy in -REACH..REACH + 1 {
+        for dx in -REACH..REACH + 1 {
+            for when in 0..2u64 {
+                let there = if when == 0 { g.start - 1 } else { g.end }
+                let gone = if when == 0 { g.start } else { g.end - 1 }
+                let missed: u64 = 0
+                for i in 0..xs.len() {
+                    let x = xs[i] + dx
+                    let y = ys[i] + dy
+                    let hit = x >= 0 && y >= 0 && x < cols && y < rows && {
+                        let tile = (y * cols + x).to_u64()
+                        distance(d.color(tile, there), colors[i]) <= near[i] && distance(d.color(tile, gone), colors[i]) > near[i]
+                    }
+                    if !hit { missed += 1; if missed > allowed { break } }
+                }
+                if missed <= allowed { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Joins events on neighboring tiles. A group starts with its longest event, and takes in each event
+/// that touches the first one in time and that `fits` accepts: `fits(first, event)`. `events` is sorted
+/// by tile, then by end.
+priv fn grouped(events: Vec<Event>, cols: u64, fits: (Event, Event) -> bool) -> Vec<Group> {
+    if events.is_empty() { return [] }
+    let tiles = events[events.len() - 1].tile.to_u64() + 1
+    let from: Vec<u64> = Vec.filled(tiles + 1, 0)
+    for e in events { from[e.tile.to_u64() + 1] += 1 }
+    for t in 0..tiles { from[t + 1] += from[t] }
+
+    let order: Vec<u64> = []
+    for i in 0..events.len() { if events[i].whole { order.push(i) } }
+    order.sort_by { a, b => (events[b].end - events[b].start).cmp(events[a].end - events[a].start).then(a.cmp(b)) }
+
+    let longest = if order.is_empty() { 0 } else { events[order[0]].end - events[order[0]].start }
+
+    let taken: Vec<bool> = Vec.filled(events.len(), false)
+    let groups: Vec<Group> = []
+    let todo: Vec<u64> = []
+    for i in order {
+        if taken[i] { continue }
+        taken[i] = true
+        todo.push(i)
+        let first = events[i]
+        let g = Group {
+            x0: std.u64.MAX, y0: std.u64.MAX, x1: 0, y1: 0, start: first.start, end: first.end,
+            count: 0, shifted: 0, early: 0, late: 0, r: 0, g: 0, b: 0, period: first.period,
+        }
+        while todo.try_pop() is .Some(at) {
+            let e = events[at]
+            let col = e.tile.to_u64() % cols
+            let row = e.tile.to_u64() / cols
+            let shifted = false
+            for y in (if row > 0 { row - 1 } else { 0 })..row + 2 {
+                for x in (if col > 0 { col - 1 } else { 0 })..std.num.min(col + 2, cols) {
+                    let tile = y * cols + x
+                    if tile >= tiles { continue }
+                    let joined = false
+                    let other = false
+                    let k = first_ending(events, from[tile], from[tile + 1], first.start)
+                    while k < from[tile + 1] && events[k].end <= first.end + longest {
+                        let near = events[k]
+                        if near.start <= first.end {
+                            if fits(first, near) {
+                                joined = true
+                                if !taken[k] { taken[k] = true; todo.push(k) }
+                            } else { other = true }
+                        }
+                        k += 1
+                    }
+                    if other && !joined { shifted = true }
+                }
+            }
+            g.x0 = std.num.min(g.x0, col)
+            g.y0 = std.num.min(g.y0, row)
+            g.x1 = std.num.max(g.x1, col + 1)
+            g.y1 = std.num.max(g.y1, row + 1)
+            g.start = std.num.min(g.start, e.start)
+            g.end = std.num.max(g.end, e.end)
+            g.count += 1
+            if shifted { g.shifted += 1 }
+            if e.start + e.end < first.start + first.end { g.early += 1 }
+            if e.start + e.end > first.start + first.end { g.late += 1 }
+            g.r += e.r.to_i64()
+            g.g += e.g.to_i64()
+            g.b += e.b.to_i64()
+        }
+        groups.push(g)
+    }
+    groups
+}
+
+/// The first index from `lo` to `hi` whose event ends at `frame` or later, or `hi`.
+priv fn first_ending(events: Vec<Event>, from: u64, to: u64, frame: u32) -> u64 {
+    let lo = from
+    let hi = to
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if events[mid].end < frame { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
