@@ -1,0 +1,230 @@
+namespace syncope
+
+/// A page of 640x360 with 12 lines of text, 60 frames per second.
+priv const PAGE: str = "color=white:s=640x360:r=60,trim=end_frame=1,geq=lum='if(lt(X,400)*lt(mod(Y,30),12)*gt(mod(X*7+mod(X,11)*13+floor(Y/30)*31+mod(Y,30)*5,17),8),40,235)':cb=128:cr=128,loop=-1:1,setpts=N/60/TB"
+
+/// The real machine, with stdout and stderr kept for the test.
+priv bundle Machine = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture }
+
+/// Encodes `graph` to `clip.mp4` in `dir`, like a screen recording: H.264, 4:2:0.
+priv fn encode(dir: str, graph: str, seconds: str, more: Vec<str>) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let path = std.path.join(dir, "clip.mp4")
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-v", "error", "-y", "-filter_complex", graph.clone(), "-t", seconds.clone()]
+    cmd.args.append_cloned(more)
+    cmd.args.append_move(["-c:v", "libx264", "-crf", "23", "-pix_fmt", "yuv420p", path.clone()])
+    let _ = std.sys.Process.run(cmd)?
+    path
+}
+
+/// What the command returned and printed.
+priv struct Ran { code: u8, out: Output, stderr: str }
+
+/// Runs `syncope --json --out DIR/images` on a recording.
+priv fn syncope_on(path: str, dir: str) -> Ran
+    needs { Machine } fails { cli.Usage, std.json.Bad, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    let args: Vec<str> = [path.clone(), "--json", "--out", std.path.join(dir, "images")]
+    let code = run(cli.parse<Options>(args)?)
+    let text = std.sys.Stdio.Capture.stdout_text()?
+    let out = if text.is_empty() { Output { recording: "", frames: 0, findings: [], repeating: [] } }
+        else { std.json.decode<Output>(text)? }
+    Ran { code, out, stderr: std.sys.Stdio.Capture.stderr_text()? }
+}
+
+/// Runs the command on a clip of `graph`.
+priv fn on_clip(graph: str, seconds: str, more: Vec<str>) -> Ran
+    needs { Machine, std.test.Asserts } fails { cli.Usage, std.json.Bad, std.Malformed, std.sys.IoError, std.sys.Nonzero } {
+    let t = std.r#test.TempDir.with_prefix("syncope-test")?
+    defer std.r#test.TempDir.close_quiet(move t)
+    let ran = syncope_on(encode(t.path(), graph, seconds, more)?, t.path())?
+    for f in ran.out.findings { check_image(f)? }
+    ran
+}
+
+/// Checks that an image shows three crops: before and after are the same, and during is not.
+priv fn check_image(f: Finding) needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-v", "error", "-i", f.image.clone(), "-vf", "scale=300:20:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    let px = std.sys.run_bytes(cmd, 0)?.stdout
+    assert px.len() == 300 * 20 * 3
+    let before_after: i64 = 0
+    let before_during: i64 = 0
+    for y in 0..20u64 {
+        for x in 0..90u64 {
+            for c in 0..3u64 {
+                let at = (y * 300 + x) * 3 + c
+                before_during += (px[at].to_i64() - px[at + 103 * 3].to_i64()).abs()
+                before_after += (px[at].to_i64() - px[at + 205 * 3].to_i64()).abs()
+            }
+        }
+    }
+    assert before_during > 4 * before_after
+}
+
+/// Whether the reported area covers `want` with at most one tile more on each side.
+priv fn covers(got: Area, want: Area) -> bool {
+    got.x <= want.x && got.y <= want.y && got.x + TILE >= want.x && got.y + TILE >= want.y &&
+        got.x + got.w >= want.x + want.w && got.y + got.h >= want.y + want.h &&
+        got.x + got.w <= want.x + want.w + TILE && got.y + got.h <= want.y + want.h + TILE
+}
+
+/// A filled box that shows only while `when` is true.
+priv fn box(area: Area, color: str, when: str) -> str {
+    "drawbox=${area.x}:${area.y}:${area.w}:${area.h}:$color:t=fill:enable='$when'"
+}
+
+priv fn found_one(ran: Ran, start_s: f64, length_ms: i64, area: Area) needs { std.test.Asserts } {
+    if ran.out.findings.len() != 1 { let _ = dbg(std.json.encode(ran.out)); let _ = dbg(ran.stderr.clone()) }
+    assert ran.code == 1 && ran.out.findings.len() == 1 && ran.out.repeating.is_empty()
+    let f = ran.out.findings[0]
+    assert (f.start_s - start_s).abs() < 0.002
+    assert (f.length_ms - length_ms).abs() <= 1
+    if !covers(f.area, area) { let _ = dbg(f.area) }
+    assert covers(f.area, area)
+}
+
+priv fn found_nothing(ran: Ran, frames: u64) needs { std.test.Asserts } {
+    if !ran.out.findings.is_empty() || !ran.out.repeating.is_empty() { let _ = dbg(std.json.encode(ran.out)) }
+    assert ran.code == 0 && ran.out.findings.is_empty() && ran.out.repeating.is_empty()
+    assert ran.out.frames == frames
+}
+
+test "clip: a flash of 1 frame" {
+    provide { Machine } {
+        let area = Area { x: 210, y: 125, w: 160, h: 80 }
+        found_one(on_clip("$PAGE,${box(area, "0x303040", "eq(n,60)")}", "2", [])?, 1.0, 17, area)
+    }
+}
+
+test "clip: a flash of 4 frames" {
+    provide { Machine } {
+        let area = Area { x: 210, y: 125, w: 160, h: 80 }
+        found_one(on_clip("$PAGE,${box(area, "0x303040", "between(n,60,63)")}", "2", [])?, 1.0, 67, area)
+    }
+}
+
+test "clip: a small word that flickers" {
+    provide { Machine } {
+        let area = Area { x: 440, y: 200, w: 32, h: 10 }
+        let word = "drawbox=440:200:32:10:0x303040:t=fill"
+        found_one(on_clip("$PAGE,$word,${box(area, "white", "between(n,60,61)")}", "2", [])?, 1.0, 33, area)
+    }
+}
+
+test "clip: a color flash with the same brightness" {
+    provide { Machine } {
+        let area = Area { x: 210, y: 125, w: 160, h: 80 }
+        let red = "drawbox=0:0:640:360:0xC83C3C:t=fill"
+        found_one(on_clip("$PAGE,$red,${box(area, "0x3C833C", "between(n,60,61)")}", "2", [])?, 1.0, 33, area)
+    }
+}
+
+test "clip: two flashes in different places" {
+    provide { Machine } {
+        let a = Area { x: 16, y: 16, w: 100, h: 60 }
+        let b = Area { x: 480, y: 250, w: 100, h: 60 }
+        let ran = on_clip("$PAGE,${box(a, "blue", "between(n,60,61)")},${box(b, "red", "between(n,60,63)")}", "2", [])?
+        assert ran.code == 1 && ran.out.findings.len() == 2
+        assert ran.out.findings[0].length_ms == 33 && covers(ran.out.findings[0].area, a)
+        assert ran.out.findings[1].length_ms == 67 && covers(ran.out.findings[1].area, b)
+    }
+}
+
+test "clip: a flash with a variable frame rate" {
+    provide { Machine } {
+        let area = Area { x: 210, y: 125, w: 160, h: 80 }
+        let keep = "select='not(between(n,5,57)+between(n,61,63)+between(n,70,100))'"
+        let ran = on_clip("$PAGE,${box(area, "0x303040", "between(n,60,63)")},$keep", "2", ["-fps_mode", "vfr"])?
+        assert ran.out.frames < 40
+        found_one(ran, 1.0, 67, area)
+    }
+}
+
+test "clip: a flash in a rotated video" {
+    provide { Machine } {
+        let t = std.r#test.TempDir.with_prefix("syncope-test")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let area = Area { x: 40, y: 20, w: 160, h: 80 }
+        let flat = encode(t.path(), "$PAGE,${box(area, "0x303040", "between(n,60,63)")}", "2", [])?
+        let path = std.path.join(t.path(), "rotated.mp4")
+        let cmd = std.sys.command("ffmpeg")
+        cmd.args = ["-v", "error", "-display_rotation", "90", "-i", flat, "-c", "copy", path.clone()]
+        let _ = std.sys.Process.run(cmd)?
+        let ran = syncope_on(path, t.path())?
+        found_one(ran, 1.0, 67, Area { x: 20, y: 640 - 40 - 160, w: 80, h: 160 })
+    }
+}
+
+test "clip: nothing on a still page" {
+    provide { Machine } {
+        found_nothing(on_clip(PAGE, "2", [])?, 120)
+    }
+}
+
+test "clip: nothing on a fade" {
+    provide { Machine } {
+        found_nothing(on_clip("$PAGE,fade=out:40:20", "2", [])?, 120)
+    }
+}
+
+test "clip: nothing on a page change that stays" {
+    provide { Machine } {
+        found_nothing(on_clip("$PAGE,${box(Area { x: 0, y: 0, w: 640, h: 300 }, "0x4060C0", "gte(n,60)")}", "2", [])?, 120)
+    }
+}
+
+test "clip: nothing on a moving box" {
+    provide { Machine } {
+        let graph = "$PAGE[p];color=blue:s=40x40:r=60[b];[p][b]overlay=x='n*5-40':y=230"
+        found_nothing(on_clip(graph, "2.5", [])?, 150)
+    }
+}
+
+test "clip: nothing on a page that scrolls" {
+    provide { Machine } {
+        let page = PAGE.replace("s=640x360", "s=640x1200")
+        found_nothing(on_clip("$page,crop=640:360:0:'clip(n-20,0,60)*7'", "2", [])?, 120)
+    }
+}
+
+test "clip: a blinking cursor is repeating" {
+    provide { Machine } {
+        let area = Area { x: 502, y: 100, w: 2, h: 18 }
+        let ran = on_clip("$PAGE,${box(area, "0x202020", "lt(mod(n,64),32)")}", "6", [])?
+        assert ran.code == 0 && ran.out.findings.is_empty() && ran.out.repeating.len() == 1
+        assert (ran.out.repeating[0].period_ms - 1067).abs() <= 1 && covers(ran.out.repeating[0].area, area)
+    }
+}
+
+test "a damaged recording exits with 2" {
+    provide { Machine } {
+        let t = std.r#test.TempDir.with_prefix("syncope-test")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let bytes = std.sys.Fs.read(encode(t.path(), PAGE, "2", ["-movflags", "+faststart", "-g", "10"])?)?
+        let cut = std.path.join(t.path(), "cut.mp4")
+        std.sys.Fs.write(cut, bytes.slice(0, bytes.len() * 7 / 10))?
+        let half = syncope_on(cut, t.path())?
+        for i in bytes.len() / 2..bytes.len() / 2 + 2000 { bytes[i] = 0x5A }
+        let broken = std.path.join(t.path(), "broken.mp4")
+        std.sys.Fs.write(broken, bytes)?
+        let bad = syncope_on(broken, t.path())?
+        let text = std.path.join(t.path(), "text.mov")
+        std.sys.write_text(text, "not a video")?
+        let none = syncope_on(text, t.path())?
+        let missing = syncope_on(std.path.join(t.path(), "missing.mov"), t.path())?
+        assert half.code == 2 && bad.code == 2 && none.code == 2 && missing.code == 2
+        assert half.out.frames == 0 && bad.out.frames == 0
+    }
+}
+
+test "images never go next to the recording" {
+    provide { Machine } {
+        let t = std.r#test.TempDir.with_prefix("syncope-test")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = encode(t.path(), PAGE, "0.5", [])?
+        let code = run(Options { recording: path, max_ms: 150, json: false, out: .Some(t.path()) })
+        assert code == 2
+    }
+}

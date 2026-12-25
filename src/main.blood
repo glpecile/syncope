@@ -26,12 +26,15 @@ priv struct Rhythm { start_s: f64, period_ms: i64, area: Area }
 /// Exits with 0 for no findings, 1 for findings, and 2 if the recording was not checked.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        cli.run_as<Options>("syncope", "0.1.0") { o =>
-            try { check(o)? } catch {
-                Unreadable { why } => { std.sys.Stdio.eprintln("syncope: $why"); 2 }
-                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("syncope: $path: $kind"); 2 }
-            }
-        }
+        cli.run_as<Options>("syncope", "0.1.0") { o => run(o) }
+    }
+}
+
+/// Checks one recording, prints the result, and returns the exit code.
+priv fn run(o: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { check(o)? } catch {
+        Unreadable { why } => { std.sys.Stdio.eprintln("syncope: $why"); 2 }
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("syncope: $path: $kind"); 2 }
     }
 }
 
