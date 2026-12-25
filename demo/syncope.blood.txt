@@ -1,0 +1,89 @@
+namespace bloodshot.syncope
+
+priv const BG: ui.Color = ui.Color.srgb(15u8, 9u8, 14u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(248u8, 246u8, 232u8, 1.0)
+priv const CRIMSON: ui.Color = ui.Color.srgb(242u8, 32u8, 75u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(180u8, 161u8, 169u8, 1.0)
+
+@derive(Copy)
+pub struct Film { pub width: f32 }
+
+priv fn label(mut v: ui.View<bloodshot.PreviewMsg>, mut s: bloodshot.Stage, key: str, text: str, x: f32, y: f32, size: f32, ink: ui.Color) {
+    bloodshot.draw_text_spec(mut v, mut s, key, text, bloodshot.TextSpec {
+        x, y, size_pt: size, ink, face: if size > 30.0 { ui.FACE_BOLD } else { ui.FACE_MEDIUM }
+    })
+}
+
+priv fn crop(mut s: bloodshot.Stage, index: f32, x: f32, y: f32, w: f32, a: f32) {
+    let k = w / 636.0
+    s.image_clipped(1u32, ui.Rect.new(x - (index * 648.0 + 2.0) * k, y - 7.0 * k, 1936.0 * k, 335.0 * k),
+        ui.Rect.new(x, y, w, 320.0 * k), a, true)
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(f: Film, sample: bloodshot.Sample, mut s: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let style = v.style(ui.Style { bg: .Some(BG) })
+        v.stack("root", ui.Box { style: style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let last = t >= bloodshot.ms(7400)
+            let progress = bloodshot.ramp(t, 0, bloodshot.ms(3000))
+            for i in 0..71 {
+                let mark = i >= 36 && i <= 37
+                let h: f32 = if mark { 29.0 } else if i % 5 == 0 { 15.0 } else { 6.0 }
+                let fill = if mark && progress >= 0.506 { CRIMSON } else if i.to_f32() <= progress * 70.0 { DIM } else { ui.Color.srgb(74u8, 50u8, 60u8, 1.0) }
+                let _ = bloodshot.draw_panel_spec(mut v, "t$i", ui.Rect.new(59.0 + i.to_f32() * 12.0, 496.0 - h, 2.0, h), bloodshot.PanelSpec { fill })
+            }
+            if t < bloodshot.ms(3000) {
+                label(mut v, mut s, "question", "Did you catch it?", 58.0, 31.0, 50.0, PAPER)
+                label(mut v, mut s, "rate", "1×   /   REPLAY", 755.0, 58.0, 17.0, CRIMSON)
+                let index: f32 = if t < bloodshot.ms(1518) { 0.0 } else if t < bloodshot.ms(1575) { 1.0 } else { 2.0 }
+                crop(mut s, index, 160.0, 119.0, 640.0, 1.0)
+            } else if !last {
+                label(mut v, mut s, "cmd", "$ syncope pantry.mov", 58.0, 45.0, 22.0, CRIMSON)
+                label(mut v, mut s, "title", "The skeleton came back.", 56.0, 91.0, 54.0, PAPER)
+                for i in 0..3 {
+                    let x = 60.0 + i.to_f32() * 286.0
+                    let a = bloodshot.ramp(t, bloodshot.ms(3000 + 330 * i), bloodshot.ms(330))
+                    let y = 208.0 + 22.0 * (1.0 - a) * (1.0 - a)
+                    crop(mut s, i.to_f32(), x, y, 268.0, a)
+                    let name = if i == 0 { "BEFORE" } else if i == 1 { "DURING" } else { "AFTER" }
+                    label(mut v, mut s, "name$i", name, x, 357.0, 16.0, if i == 1 { CRIMSON } else { DIM })
+                }
+                label(mut v, mut s, "time", "1.518 s     /     57 ms", 58.0, 411.0, 26.0, CRIMSON)
+                label(mut v, mut s, "area", "1114 × 512 px", 746.0, 419.0, 19.0, DIM)
+            } else {
+                let u = 1.0 - bloodshot.ramp(t, bloodshot.ms(7400), bloodshot.ms(480))
+                label(mut v, mut s, "logo", "syncope", 480.0 - f.width * 0.5, 81.0 + 22.0 * u * u, 116.0, CRIMSON)
+                label(mut v, mut s, "line", "Find flicker in screen recordings.", 226.0, 253.0, 32.0, PAPER)
+                label(mut v, mut s, "brew", "brew install glpecile/tap/syncope", 273.0, 368.0, 25.0, PAPER)
+                label(mut v, mut s, "mac", "Apple Silicon   /   macOS 15+", 375.0, 414.0, 16.0, DIM)
+            }
+        }
+    }
+}
+
+pub fn syncope_scene() -> bloodshot.Scene<Film> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Replay")
+    seq.seek(bloodshot.ms(3000))
+    let _ = seq.beat("Evidence")
+    seq.seek(bloodshot.ms(7400))
+    let _ = seq.beat("Install")
+    let end = bloodshot.ms(11500)
+    seq.seek(end)
+    bloodshot.Scene<Film> {
+        title: "Syncope", duration_ns: end, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film { width: bloodshot.exact_advance("syncope", 116.0, ui.FACE_BOLD) }
+        auto_glide: true, audio: [], images: [bloodshot.ImageSpec { slot: 1u32, path: "target/syncope.png" }]
+        cuts: [bloodshot.ms(1518), bloodshot.ms(1575), bloodshot.ms(3000), bloodshot.ms(7400)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(syncope_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln(e.detail); 1u8 }
+        }
+    }
+}

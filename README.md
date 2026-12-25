@@ -2,6 +2,10 @@
 
 Finds flicker in screen recordings: an area that changes and goes back to how it was in less than 150 ms. A white flash, a skeleton that flashes back, an old header for a split second.
 
+[![Syncope catches a loading skeleton that returns for 57 ms](demo/preview.gif)](demo/syncope.mp4)
+
+[Watch the 11.5-second Bloodshot demo in HD](https://github.com/glpecile/syncope/releases/download/v0.1.1/syncope.mp4). The flicker was planted in an iPhone simulator recording.
+
 ```console
 $ syncope recording.mov --out shots
 flash      1.000 s  67 ms  x=400 y=200 w=304 h=120  shots/flash-1.png
@@ -57,7 +61,7 @@ Two colors are the same if no RGB channel differs by more than 12. In tests on a
 ## Limits
 
 - A change of 12 levels or less is not seen. A very light gray skeleton on white can be that faint.
-- A mark smaller than 4 tiles, such as 16x16 pixels, is not reported.
+- A change that affects fewer than four 8×8 tiles is ignored.
 - A flash in the first 150 ms can be missed.
 - A flash over content that moves at the same time can be missed.
 - Fast scrolls and short slide animations can still give a false finding. Look at the image.
