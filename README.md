@@ -63,3 +63,7 @@ Two colors are the same if no RGB channel differs by more than 12. In tests on a
 - Strong compression gives false findings: about 200 in a 4 second 720p clip at 1 Mbit/s from the macOS hardware encoder.
 - A steady flicker of 2 seconds or more is `repeating`, so the exit code is 0.
 - Jumps that do not go back are not reported.
+
+## License
+
+[MIT](LICENSE)
