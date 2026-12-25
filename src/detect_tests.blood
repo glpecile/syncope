@@ -79,6 +79,14 @@ test "finds a flash of 4 frames" {
     }
 }
 
+test "finds a flash at any time of a long recording" {
+    for at in 30..200i64 {
+        let r = scan(240) { n, mut f => if n >= at && n < at + 5 { paint(mut f, 80, 40, 64, 32, INK) } }
+        assert r.flashes.len() == 1
+        assert r.flashes[0].before.to_i64() == at - 1 && r.flashes[0].after.to_i64() == at + 5
+    }
+}
+
 test "finds a flash of the whole page over text" {
     let r = scan(60) { n, mut f => if n >= 30 && n < 33 { paint(mut f, 0, 0, 320, 240, INK) } else { text(mut f, 0) } }
     assert r.flashes.len() == 1
@@ -306,6 +314,13 @@ test "a fast steady blink is repeating, not a finding" {
     let r = scan(240) { n, mut f => if n % 12 < 4 { paint(mut f, 100, 100, 16, 16, INK) } }
     assert r.flashes.is_empty() && r.repeating.len() == 1
     assert (r.repeating[0].period - 200_000).abs() <= 2
+}
+
+test "a scroll that changes speed is not repeating" {
+    let r = scan(400) { n, mut f =>
+        for k in 0..99i64 { paint(mut f, 16, 10 + k * 24 - n * n / 200, 280, 12, INK) }
+    }
+    assert r.repeating.is_empty()
 }
 
 test "a flash next to a blinking cursor is still a finding" {

@@ -9,6 +9,12 @@ priv const HISTORY: u64 = 32
 /// Two lengths of time closer than this count as equal, in microseconds.
 priv const JITTER: i64 = 3_000
 
+/// How much one period of a steady rhythm can differ from the first one, in microseconds.
+priv const STEADY: i64 = 20_000
+
+/// Time between two sweeps, in microseconds.
+priv const SWEEP: i64 = 1_000_000
+
 /// Flashes with the same start and end are one flash if they are at most this many tiles apart.
 priv const GAP: u64 = 8
 
@@ -49,9 +55,8 @@ priv struct Rgb { r: u8, g: u8, b: u8 }
 priv struct Run { start: u32, since: u32, period: u32, color: Rgb }
 
 /// One tile left a color at frame `start` and was back at frame `end`, in less than the limit.
-/// `whole`: it kept that color for at least as long before and
-/// after. `calm`: it had that color for at least the limit before. A whole event is calm before or after.
-/// Other events only show that something moves. In a steady rhythm, `start` is the first frame of the
+/// `whole`: it kept that color for at least as long before and after. `calm`: it had that color for at
+/// least the limit before. A whole event is calm before or after. Other events only show that something moves. In a steady rhythm, `start` is the first frame of the
 /// rhythm, `end` the last one seen, and `period` is not 0. `r`, `g` and `b` are the size of the change.
 @derive(Copy)
 priv struct Event { tile: u32, start: u32, end: u32, r: i16, g: i16, b: i16, period: i64, calm: bool, whole: bool }
@@ -62,13 +67,16 @@ pub struct Detector {
     priv height: u64
     priv limit: i64
     priv times: Vec<i64>
-    /// Every run of every tile. A page that changes everywhere at 60 frames per second adds about
-    /// 1 KB per tile and second.
+    /// The last runs of every tile.
     priv runs: Vec<Vec<Run>>
+    /// The last events.
     priv events: Vec<Event>
-    /// Per tile, the index of the event that ended with the current color, if any.
-    priv open: Vec<u64>
+    /// The last beat of every rhythm, after a sweep.
     priv beats: Vec<Event>
+    /// Groups that passed the tests for motion.
+    priv found: Vec<Group>
+    /// Events that ended before this time are done.
+    priv swept: i64
 }
 
 /// A detector for frames of `width` x `height` source pixels. A change that goes back in less than
@@ -78,7 +86,7 @@ pub fn Detector.new(width: u64, height: u64, limit: i64) -> Detector {
     Detector {
         width, height, limit, times: [],
         runs: Vec.from_fn(tiles) { _ => [] },
-        events: [], open: Vec.filled(tiles, std.u64.MAX), beats: [],
+        events: [], beats: [], found: [], swept: std.i64.MIN,
     }
 }
 
@@ -93,14 +101,6 @@ pub fn Detector.push(mut d: Detector, time: i64, tiles: [u8]) {
         let color = Rgb { r: tiles[tile * 3], g: tiles[tile * 3 + 1], b: tiles[tile * 3 + 2] }
         let count = d.runs[tile].len()
         if count > 0 && same(d.runs[tile][count - 1].color, color) { continue }
-        let last = d.open[tile]
-        if last < d.events.len() {
-            let e = d.events[last]
-            let back = d.times[e.end.to_u64()]
-            let after = time - back
-            if after + JITTER < back - d.times[e.start.to_u64()] || (!e.calm && after < d.limit) { d.events[last].whole = false }
-            d.open[tile] = std.u64.MAX
-        }
         let run = Run { start: frame, since: frame, period: 0, color }
         let oldest = if count > HISTORY { count - HISTORY } else { 0 }
         let j = count
@@ -112,7 +112,6 @@ pub fn Detector.push(mut d: Detector, time: i64, tiles: [u8]) {
             let away = d.times[left.start.to_u64()]
             let before = away - d.times[earlier.start.to_u64()]
             if time - away < d.limit {
-                d.open[tile] = d.events.len()
                 d.events.push(Event {
                     tile: tile.to_u32(), start: left.start, end: frame, period: 0, calm: before >= d.limit,
                     whole: before >= d.limit || (earlier.start > 0 && before + JITTER >= time - away),
@@ -122,9 +121,9 @@ pub fn Detector.push(mut d: Detector, time: i64, tiles: [u8]) {
                 })
             }
             let period = time - d.times[earlier.start.to_u64()]
-            run.period = period.to_u32()
-            let steady = (period - earlier.period.to_i64()).abs() * 5 <= earlier.period.to_i64()
+            let steady = (period - earlier.period.to_i64()).abs() <= STEADY
             run.since = if steady { earlier.since } else { earlier.start }
+            run.period = if steady { earlier.period } else { period.to_u32() }
             let lasted = time - d.times[run.since.to_u64()]
             if lasted >= REPEAT_MIN && lasted * 2 >= period * 5 {
                 d.beats.push(Event {
@@ -135,6 +134,42 @@ pub fn Detector.push(mut d: Detector, time: i64, tiles: [u8]) {
         }
         d.runs[tile].push(run)
     }
+    if d.swept == std.i64.MIN { d.swept = time }
+    if time - d.swept >= SWEEP + 4 * d.limit { d.sweep(time - 2 * d.limit) }
+}
+
+/// Groups the events that ended before `cut`, and forgets what no later event can need.
+priv fn Detector.sweep(mut d: Detector, cut: i64) {
+    d.events.sort_by { a, b => a.tile.cmp(b.tile).then(a.end.cmp(b.end)) }
+    for i in 0..d.events.len() {
+        let e = d.events[i]
+        let next = d.run_at(e.tile.to_u64(), e.end) + 1
+        if next < d.runs[e.tile.to_u64()].len() {
+            let back = d.times[e.end.to_u64()]
+            let after = d.times[d.runs[e.tile.to_u64()][next].start.to_u64()] - back
+            if after + JITTER < back - d.times[e.start.to_u64()] || (!e.calm && after < d.limit) { d.events[i].whole = false }
+        }
+    }
+    let groups = grouped(d.events, tiles_in(d.width), { first, e => e.whole && first.start <= e.start && e.end <= first.end })
+    for g in groups {
+        let end = d.times[g.end.to_u64()]
+        if end >= d.swept && end < cut && !moves(g, groups) && !d.displaced(g) { d.found.push(g) }
+    }
+    d.swept = cut
+
+    let old = cut - 3 * d.limit
+    let recent: Vec<Event> = []
+    for e in d.events { if d.times[e.end.to_u64()] >= old { recent.push(e) } }
+    d.events = recent
+    let frame = d.times.len()
+    while frame > 1 && d.times[frame - 1] >= old { frame -= 1 }
+    for tile in 0..d.runs.len() {
+        let count = d.runs[tile].len()
+        if count > 2 * HISTORY { d.runs[tile].drop_front(std.num.min(d.run_at(tile, frame.to_u32() - 1), count - HISTORY)) }
+    }
+
+    d.beats.sort_by { a, b => a.tile.cmp(b.tile).then(a.start.cmp(b.start)).then(b.end.cmp(a.end)) }
+    d.beats.dedup_by { a, b => a.tile == b.tile && a.start == b.start }
 }
 
 priv fn same(a: Rgb, b: Rgb) -> bool { distance(a, b) <= SAME_COLOR }
@@ -163,35 +198,17 @@ priv struct Group {
 
 /// The result of the scan.
 pub fn Detector.finish(move d: Detector) -> Report {
-    let cols = tiles_in(d.width)
-    // One rhythm has many beats: keep the last one.
-    d.beats.sort_by { a, b => a.tile.cmp(b.tile).then(a.start.cmp(b.start)).then(b.end.cmp(a.end)) }
-    d.beats.dedup_by { a, b => a.tile == b.tile && a.start == b.start }
+    d.sweep(std.i64.MAX)
     d.beats.sort_by { a, b => a.tile.cmp(b.tile).then(a.end.cmp(b.end)) }
-    d.events.sort_by { a, b => a.tile.cmp(b.tile).then(a.end.cmp(b.end)) }
-
-    // Events of a steady rhythm are not findings.
-    let single: Vec<Event> = []
-    let k: u64 = 0
-    for e in d.events {
-        while k < d.beats.len() && (d.beats[k].tile < e.tile || (d.beats[k].tile == e.tile && d.beats[k].end < e.start)) {
-            k += 1
-        }
-        if k < d.beats.len() && d.beats[k].tile == e.tile && d.beats[k].start <= e.end { continue }
-        single.push(e)
-    }
-
     let repeating: Vec<Repeating> = []
-    for g in grouped(d.beats, cols, { _, _ => true }) {
+    for g in grouped(d.beats, tiles_in(d.width), { _, _ => true }) {
         repeating.push(Repeating { start: d.times[g.start.to_u64()], period: g.period, area: d.area(g) })
     }
 
-    let groups = grouped(single, cols, { first, e => e.whole && first.start <= e.start && e.end <= first.end })
-    groups.sort_by { a, b => (a.end - a.start).cmp(b.end - b.start).then(a.start.cmp(b.start)) }
+    d.found.sort_by { a, b => (a.end - a.start).cmp(b.end - b.start).then(a.start.cmp(b.start)) }
     let kept: Vec<Group> = []
-    for g in groups {
-        if moves(g, groups) || d.displaced(g) { continue }
-        if kept.any({ k => k.start <= g.end && g.start <= k.end && near(k, g, 0) }) { continue }
+    for g in d.found {
+        if d.repeats(g) || kept.any({ k => k.start <= g.end && g.start <= k.end && near(k, g, 0) }) { continue }
         let whole = g
         while kept.find_index({ k => k.start == whole.start && k.end == whole.end && near(k, whole, GAP) }) is .Some(i) {
             let k = kept[i]
@@ -215,6 +232,17 @@ pub fn Detector.finish(move d: Detector) -> Report {
         })
     }
     Report { flashes, repeating }
+}
+
+/// Whether at least half of `g` is in a steady rhythm.
+priv fn Detector.repeats(d: Detector, g: Group) -> bool {
+    let cols = tiles_in(d.width)
+    let steady = d.beats.count { b =>
+        let x = b.tile.to_u64() % cols
+        let y = b.tile.to_u64() / cols
+        b.start <= g.end && g.start <= b.end && x >= g.x0 && x < g.x1 && y >= g.y0 && y < g.y1
+    }
+    steady.to_i64() * 2 >= g.count
 }
 
 priv fn Detector.area(d: Detector, g: Group) -> Area {
@@ -256,16 +284,18 @@ priv fn same_change(a: Group, b: Group, part: bool) -> bool {
     aa <= bb * 4.0 && (part || bb <= aa * 4.0) && ab > 0.0 && ab * ab >= aa * bb * 0.95
 }
 
-/// The color of a tile in a frame.
-priv fn Detector.color(d: Detector, tile: u64, frame: u32) -> Rgb {
+/// The index of the run that a tile is in at a frame.
+priv fn Detector.run_at(d: Detector, tile: u64, frame: u32) -> u64 {
     let lo: u64 = 0
     let hi = d.runs[tile].len()
     while hi - lo > 1 {
         let mid = (lo + hi) / 2
         if d.runs[tile][mid].start <= frame { lo = mid } else { hi = mid }
     }
-    d.runs[tile][lo].color
+    lo
 }
+
+priv fn Detector.color(d: Detector, tile: u64, frame: u32) -> Rgb { d.runs[tile][d.run_at(tile, frame)].color }
 
 /// Whether what `g` shows left another place when `g` started, or reached another place when `g` ended.
 priv fn Detector.displaced(d: Detector, g: Group) -> bool {
