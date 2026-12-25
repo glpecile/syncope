@@ -24,9 +24,21 @@ Each image shows the area before, during and after, from left to right. The area
 
 An area that repeats at a steady rhythm for 2 seconds or more, such as a cursor, is listed as `repeating`. It is not a finding.
 
+Status: early. All tests use synthetic clips. It is not yet tested on real recordings.
+
+## Install
+
+On macOS 15 or later with Apple Silicon:
+
+```sh
+brew install glpecile/tap/syncope
+```
+
+This also installs ffmpeg. Without Homebrew, download the archive from the [releases](https://github.com/glpecile/syncope/releases) and put `syncope` on your PATH, with `ffmpeg` and `ffprobe`.
+
 ## Build
 
-You need Blood 0.0.23, and `ffmpeg` and `ffprobe` on the PATH.
+On other systems, build from source. You need [Blood](https://github.com/anomalyco/blood) 0.0.23, and `ffmpeg` and `ffprobe` on the PATH. Only macOS on Apple Silicon is tested.
 
 ```sh
 blood build -o ./syncope
