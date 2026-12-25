@@ -18,6 +18,9 @@ priv const SWEEP: i64 = 1_000_000
 /// Flashes with the same start and end are one flash if they are at most this many tiles apart.
 priv const GAP: u64 = 8
 
+/// Fewest tiles in a flash.
+priv const SMALLEST: i64 = 4
+
 /// How far a moving thing can jump in one frame, in tiles.
 priv const REACH: i64 = 60
 
@@ -219,10 +222,12 @@ pub fn Detector.finish(move d: Detector) -> Report {
             whole.y0 = std.num.min(whole.y0, k.y0)
             whole.x1 = std.num.max(whole.x1, k.x1)
             whole.y1 = std.num.max(whole.y1, k.y1)
+            whole.count += k.count
             let _ = kept.try_remove(i)
         }
         kept.push(whole)
     }
+    kept.retain { g => g.count >= SMALLEST }
     kept.sort_by { a, b => a.start.cmp(b.start).then(a.y0.cmp(b.y0)).then(a.x0.cmp(b.x0)) }
 
     let flashes: Vec<Flash> = []

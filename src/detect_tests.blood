@@ -313,6 +313,11 @@ test "nothing on cards that scroll under a header and speed up" {
     }
 }
 
+test "nothing on a mark smaller than 4 tiles" {
+    assert empty(scan(60) { n, mut f => if n == 30 { paint(mut f, 80, 40, 24, 8, INK) } })
+    assert scan(60) { n, mut f => if n == 30 { paint(mut f, 80, 40, 16, 16, INK) } }.flashes.len() == 1
+}
+
 test "a blinking cursor is repeating, not a finding" {
     let r = scan(360) { n, mut f => if n / 32 % 2 == 0 { paint(mut f, 100, 100, 2, 18, INK) } }
     assert r.flashes.is_empty() && r.repeating.len() == 1
