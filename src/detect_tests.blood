@@ -87,6 +87,14 @@ test "finds a flash at any time of a long recording" {
     }
 }
 
+test "finds a header that jumps up for 1 frame" {
+    let r = scan(60) { n, mut f =>
+        let up: i64 = if n == 30 { 9 } else { 0 }
+        for word in 0..5i64 { paint(mut f, 24 + word * 52, 71 - up, 30 + word * 3, 13, INK) }
+    }
+    assert r.flashes.len() == 1 && r.flashes[0].start == 500_000 && r.flashes[0].length == 16_666
+}
+
 test "finds a flash of the whole page over text" {
     let r = scan(60) { n, mut f => if n >= 30 && n < 33 { paint(mut f, 0, 0, 320, 240, INK) } else { text(mut f, 0) } }
     assert r.flashes.len() == 1
@@ -261,6 +269,16 @@ test "nothing on a moving box" {
     }
     for w in wrong { dbg(w.clone()) }
     assert wrong.is_empty()
+}
+
+test "nothing on a fast box that the edge of the frame cuts off" {
+    for wait in [0i64, 20] {
+        assert empty(scan(60) { n, mut f => paint(mut f, std.num.max(n - wait, 0) * 45 - 60, 100, 24, 24, BLUE) })
+        assert empty(scan(60) { n, mut f =>
+            let t = std.num.max(n - wait, 0)
+            paint(mut f, t * 45, t * 45 / 2, 24, 24, BLUE)
+        })
+    }
 }
 
 /// How far something is in frame `n` when it starts at frame 10, slows down, and stops after `frames`.
