@@ -26,7 +26,7 @@ priv struct Rhythm { start_s: f64, period_ms: i64, area: Area }
 /// Exits with 0 for no findings, 1 for findings, and 2 if the recording was not checked.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        cli.run_as<Options>("syncope", "0.1.1") { o => run(o) }
+        cli.run_as<Options>("syncope", "0.1.2") { o => run(o) }
     }
 }
 
