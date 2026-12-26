@@ -28,7 +28,7 @@ Each image shows the area before, during and after, from left to right. The area
 
 An area that repeats at a steady rhythm for 2 seconds or more, such as a cursor, is listed as `repeating`. It is not a finding.
 
-Status: early. The tests use synthetic clips. It also found two planted flickers, and nothing else, in one iPhone simulator recording. It is not yet tested on a recording of a real app.
+Status: early. The tests use synthetic clips. It also found two planted flickers, and nothing else, in one iPhone simulator recording. In recordings of a real app it found a header that jumps for one frame, but it also gave false findings during scrolls.
 
 ## Install
 
