@@ -87,6 +87,14 @@ test "finds a flash at any time of a long recording" {
     }
 }
 
+test "finds a flash right after the recording starts" {
+    for at in 1..12i64 {
+        let r = scan(60) { n, mut f => text(mut f, 0); if n >= at && n < at + 4 { paint(mut f, 80, 40, 64, 32, BLUE) } }
+        assert r.flashes.len() == 1
+        assert r.flashes[0].before.to_i64() == at - 1 && r.flashes[0].after.to_i64() == at + 4
+    }
+}
+
 test "finds a header that jumps up for 1 frame" {
     let r = scan(60) { n, mut f =>
         let up: i64 = if n == 30 { 9 } else { 0 }
@@ -279,6 +287,26 @@ test "nothing on a fast box that the edge of the frame cuts off" {
             paint(mut f, t * 45, t * 45 / 2, 24, 24, BLUE)
         })
     }
+}
+
+test "nothing on things that move from the first frame" {
+    let wrong: Vec<str> = []
+    for speed in [1i64, 2, 3, 5, 8, 11, 16, 21, 30, 34, 45, 55, 70] {
+        for size in [16i64, 24, 40, 64, 120] {
+            for from in [0i64, 13, 60] {
+                let across = scan(40) { n, mut f => paint(mut f, from + n * speed, 100, size, size, BLUE) }
+                if !empty(across) { wrong.push("across: size $size, speed $speed, from $from: ${across.flashes}") }
+                let slanted = scan(40) { n, mut f => paint(mut f, from + n * speed, n * speed / 2, size, size, BLUE) }
+                if !empty(slanted) { wrong.push("slanted: size $size, speed $speed, from $from: ${slanted.flashes}") }
+            }
+        }
+        for stop in [6i64, 40] {
+            let page = scan(60) { n, mut f => text(mut f, std.num.min(n, stop) * speed) }
+            if !empty(page) { wrong.push("page: speed $speed, stop $stop: ${page.flashes}") }
+        }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.is_empty()
 }
 
 /// How far something is in frame `n` when it starts at frame 10, slows down, and stops after `frames`.

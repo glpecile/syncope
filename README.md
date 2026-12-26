@@ -52,7 +52,7 @@ blood test --release
 ## How it works
 
 1. ffmpeg reduces each frame to the mean color of each 8x8 tile. Times come from the frames, not from the frame rate.
-2. A tile that leaves a color and comes back within the limit gives an event. The tile must keep the color for at least as long before and after.
+2. A tile that leaves a color and comes back within the limit gives an event. The tile must keep the color for at least as long before and after. Near the start of the recording, it must keep the color from the first frame, and for the full limit after.
 3. Events on neighboring tiles that fit in the same time join into one flash.
 4. A flash is dropped as motion if its neighbors do the same a little earlier or later, or if its content left another place or arrives at another place. Marks smaller than 4 tiles are dropped too.
 
@@ -62,7 +62,8 @@ Two colors are the same if no RGB channel differs by more than 12. In tests on a
 
 - A change of 12 levels or less is not seen. A very light gray skeleton on white can be that faint.
 - A change that affects fewer than four 8×8 tiles is ignored.
-- A flash in the first 150 ms can be missed.
+- A flash that is already on screen in the first frame is not seen.
+- A flash that starts in the first 150 ms is missed if the area changes again within 150 ms after it.
 - A flash over content that moves at the same time can be missed.
 - Fast scrolls and short slide animations can still give a false finding. Look at the image.
 - Strong compression gives false findings: about 200 in a 4 second 720p clip at 1 Mbit/s from the macOS hardware encoder.

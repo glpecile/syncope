@@ -61,7 +61,8 @@ priv struct Rgb { r: u8, g: u8, b: u8 }
 priv struct Run { start: u32, since: u32, period: u32, color: Rgb }
 
 /// One tile left a color at frame `start` and was back at frame `end`, in less than the limit.
-/// `whole`: it kept that color for at least as long before and after. `calm`: it had that color for at
+/// `whole`: it kept that color for at least as long before and after, or from the first frame and for the
+/// limit after. `calm`: it had that color for at
 /// least the limit before. A whole event is calm before or after. Other events only show that something moves. In a steady rhythm, `start` is the first frame of the
 /// rhythm, `end` the last one seen, and `period` is not 0. `r`, `g` and `b` are the size of the change.
 @derive(Copy)
@@ -120,7 +121,7 @@ pub fn Detector.push(mut d: Detector, time: i64, tiles: [u8]) {
             if time - away < d.limit {
                 d.events.push(Event {
                     tile: tile.to_u32(), start: left.start, end: frame, period: 0, calm: before >= d.limit,
-                    whole: before >= d.limit || (earlier.start > 0 && before + JITTER >= time - away),
+                    whole: before >= d.limit || earlier.start == 0 || before + JITTER >= time - away,
                     r: left.color.r.to_i16() - earlier.color.r.to_i16(),
                     g: left.color.g.to_i16() - earlier.color.g.to_i16(),
                     b: left.color.b.to_i16() - earlier.color.b.to_i16(),
